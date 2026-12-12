@@ -1,19 +1,19 @@
 import type {
+  Bucket,
   CurrencyBalance,
   LiquiditySnapshot,
   PendingItem,
   RepoQuote,
   RepoTerm,
 } from "@/types";
-import { iolRequest } from "./client";
+import { IolApiError, iolRequest } from "./client";
 
-type RawBucket = { t0: number; t1: number; t2: number; t3: number };
 type RawBalances = {
-  ars: {
-    currency: "ARS";
-    totals: RawBucket;
-    available: RawBucket;
-    committed: RawBucket;
+  ars?: {
+    currency?: "ARS";
+    totals?: Bucket;
+    available?: Bucket;
+    committed?: Bucket;
   };
 };
 
@@ -39,29 +39,53 @@ type RawQuote = {
   ask?: { rate: number; amount: number } | null;
 };
 
+const ZERO_BUCKET: Bucket = { t0: 0, t1: 0, t2: 0, t3: 0 };
+
+function isoDateWithOffset(daysOffset: number): string {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() + daysOffset);
+  return date.toISOString().slice(0, 10);
+}
+
+export async function checkIolHealth(): Promise<{ status: string; timestamp: string; uptime: number; version: string }> {
+  return iolRequest("/health", { authenticated: false });
+}
+
 export async function getBalances(): Promise<CurrencyBalance> {
   const data = await iolRequest<RawBalances>("/broker/accounts/AR/balances");
-  const ars = data.ars;
+  const ars = data?.ars;
   return {
     currency: "ARS",
-    totals: ars.totals,
-    available: ars.available,
-    committed: ars.committed,
+    totals: ars?.totals ?? ZERO_BUCKET,
+    available: ars?.available ?? ZERO_BUCKET,
+    committed: ars?.committed ?? ZERO_BUCKET,
   };
 }
 
 export async function getPending(): Promise<PendingItem[]> {
-  const today = new Date();
-  const startDate = today.toISOString().slice(0, 10);
-  today.setUTCDate(today.getUTCDate() + 90);
-  const endDate = today.toISOString().slice(0, 10);
-  const params = new URLSearchParams({
-    start_date: startDate,
-    end_date: endDate,
-    state: "pending",
-  });
-  const data = await iolRequest<RawActivity[]>(`/broker/accounts/activities?${params}`);
-  return data.map((item) => ({
+  const startDate = isoDateWithOffset(-30);
+  const queryPending = async (endDate: string) => {
+    const params = new URLSearchParams({
+      start_date: startDate,
+      end_date: endDate,
+      state: "pending",
+    });
+    return iolRequest<RawActivity[]>(`/broker/accounts/activities?${params}`);
+  };
+
+  let data: RawActivity[];
+  try {
+    data = await queryPending(isoDateWithOffset(30));
+  } catch (error) {
+    // Algunos ambientes validan end_date <= hoy; reintenta acotado a hoy si dio 400/422.
+    if (error instanceof IolApiError && (error.status === 400 || error.status === 422)) {
+      data = await queryPending(isoDateWithOffset(0));
+    } else {
+      throw error;
+    }
+  }
+
+  return (Array.isArray(data) ? data : []).map((item) => ({
     id: item.id,
     label: item.activity_type,
     settlementDate: item.settlement_date,
@@ -72,7 +96,7 @@ export async function getPending(): Promise<PendingItem[]> {
 
 export async function getRepoTerms(): Promise<RepoTerm[]> {
   const data = await iolRequest<RawTerm[]>("/broker/market-data/repos/terms?currency=ARS");
-  return data.map((term) => ({
+  return (Array.isArray(data) ? data : []).map((term) => ({
     termId: term.term_id,
     days: term.term_days,
     dueDate: term.due_date,
@@ -85,15 +109,27 @@ export async function getRepoQuotes(terms: RepoTerm[]): Promise<RepoQuote[]> {
   const quotes: RepoQuote[] = [];
   for (const term of terms) {
     const params = new URLSearchParams({ term_id: String(term.termId), currency: "ARS" });
-    const data = await iolRequest<RawQuote[]>(`/broker/market-data/repos/quotes?${params}`);
-    const position = data.find((item) => item.position === 1);
-    quotes.push({
-      termId: term.termId,
-      bidRate: position?.bid?.rate ?? null,
-      bidAmount: position?.bid?.amount ?? null,
-      askRate: position?.ask?.rate ?? null,
-      askAmount: position?.ask?.amount ?? null,
-    });
+    try {
+      const data = await iolRequest<RawQuote[]>(`/broker/market-data/repos/quotes?${params}`);
+      const list = Array.isArray(data) ? data : [];
+      const position = list.find((item) => item.position === 1) ?? list[0];
+      quotes.push({
+        termId: term.termId,
+        bidRate: position?.bid?.rate ?? null,
+        bidAmount: position?.bid?.amount ?? null,
+        askRate: position?.ask?.rate ?? null,
+        askAmount: position?.ask?.amount ?? null,
+      });
+    } catch (error) {
+      if (error instanceof IolApiError && error.status === 401) throw error;
+      quotes.push({
+        termId: term.termId,
+        bidRate: null,
+        bidAmount: null,
+        askRate: null,
+        askAmount: null,
+      });
+    }
   }
   return quotes;
 }
@@ -125,10 +161,11 @@ export type RepoOrderRequest = {
 };
 
 export async function estimateRepo(request: RepoOrderRequest): Promise<RepoEstimate[]> {
-  return iolRequest<RepoEstimate[]>("/broker/repos/estimate", {
+  const data = await iolRequest<RepoEstimate[]>("/broker/repos/estimate", {
     method: "POST",
     body: JSON.stringify(request),
   });
+  return Array.isArray(data) ? data : [];
 }
 
 export async function createRepo(
@@ -152,16 +189,16 @@ export async function cancelRepo(orderId: string): Promise<{ orderId: string; st
 }
 
 export async function getRepoOperationStatus(orderId: string): Promise<{ status: string; orderId: string }[]> {
-  const today = new Date();
-  const startDate = new Date(today);
-  startDate.setUTCDate(startDate.getUTCDate() - 30);
   const params = new URLSearchParams({
-    start_date: startDate.toISOString().slice(0, 10),
-    end_date: today.toISOString().slice(0, 10),
+    start_date: isoDateWithOffset(-30),
+    end_date: isoDateWithOffset(0),
     transaction_id: orderId,
   });
   const data = await iolRequest<Array<{ order_id: string; status: string }>>(
     `/broker/accounts/activities/operations?${params}`,
   );
-  return data.map((item) => ({ orderId: item.order_id, status: item.status }));
+  return (Array.isArray(data) ? data : []).map((item) => ({
+    orderId: item.order_id,
+    status: item.status,
+  }));
 }

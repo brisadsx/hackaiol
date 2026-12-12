@@ -9,7 +9,7 @@ const baseConfig = {
   dryRun: true,
 };
 
-test("calcula saldo ocioso, reserva, prestable y rendimientos sobre mockSnapshot", () => {
+test("calcula saldo ocioso, reserva, prestable y rendimientos sobre mockSnapshot (punta ask tomadora)", () => {
   const plan = planLiquidity(mockSnapshot, baseConfig);
 
   // Usa available.t0 (600_000), nunca totals.t0 (800_000).
@@ -22,23 +22,23 @@ test("calcula saldo ocioso, reserva, prestable y rendimientos sobre mockSnapshot
   assert.deepEqual(plan.options[0], {
     termId: 1,
     days: 1,
-    rate: 31,
+    rate: 34,
     amount: 480_000,
-    expectedReturn: 407.67,
+    expectedReturn: computeExpectedReturn(480_000, 34, 1),
   });
   assert.deepEqual(plan.options[1], {
     termId: 7,
     days: 7,
-    rate: 33,
+    rate: 36,
     amount: 480_000,
-    expectedReturn: 3037.81,
+    expectedReturn: computeExpectedReturn(480_000, 36, 7),
   });
   assert.deepEqual(plan.options[2], {
     termId: 14,
     days: 14,
-    rate: 34,
+    rate: 37,
     amount: 480_000,
-    expectedReturn: 6259.73,
+    expectedReturn: computeExpectedReturn(480_000, 37, 14),
   });
 
   assert.deepEqual(plan.chosen, plan.options[2]);
@@ -55,7 +55,7 @@ test("respeta maxPerOrder cuando es menor al disponible luego de reserva", () =>
   assert.equal(plan.reserve, 120_000);
   assert.equal(plan.lendable, 250_000);
   assert.equal(plan.chosen?.amount, 250_000);
-  assert.equal(plan.chosen?.expectedReturn, computeExpectedReturn(250_000, 34, 14));
+  assert.equal(plan.chosen?.expectedReturn, computeExpectedReturn(250_000, 37, 14));
 });
 
 test("nunca opera sobre saldo comprometido cuando available.t0 es 0", () => {
@@ -103,13 +103,13 @@ test("bloquea cuando el libro esta vacio (sin plazos o sin quotes)", () => {
   assert.match(planNoTerms.blockedBy ?? "", /libro/i);
 });
 
-test("bloquea cuando no hay contraparte en ninguna punta del libro", () => {
+test("bloquea cuando no hay contraparte tomadora en el libro", () => {
   const noCounterparty = {
     ...mockSnapshot,
     quotes: mockSnapshot.quotes.map((q) => ({
       ...q,
-      bidRate: null,
-      bidAmount: null,
+      askRate: null,
+      askAmount: null,
     })),
   };
 
@@ -137,13 +137,27 @@ test("bloquea cuando el monto prestable queda debajo del minimo del plazo", () =
   assert.match(plan.blockedBy ?? "", /rango|mínimo/i);
 });
 
+test("diferencia falta de liquidez en el libro cuando el monto del libro es menor al minimo del plazo", () => {
+  const shallowBook = {
+    ...mockSnapshot,
+    quotes: mockSnapshot.quotes.map((q) => ({
+      ...q,
+      askAmount: 5_000,
+    })),
+  };
+
+  const plan = planLiquidity(shallowBook, baseConfig);
+  assert.equal(plan.chosen, null);
+  assert.match(plan.blockedBy ?? "", /liquidez suficiente en el libro/i);
+});
+
 test("limita el monto al volumen de contraparte disponible en el libro", () => {
   const thinBook = {
     ...mockSnapshot,
     quotes: [
       { termId: 1, bidRate: 31, bidAmount: 150_000, askRate: 34, askAmount: 150_000 },
-      { termId: 7, bidRate: 33, bidAmount: null, askRate: 36, askAmount: 100_000 },
-      { termId: 14, bidRate: 34, bidAmount: 0, askRate: 37, askAmount: 100_000 },
+      { termId: 7, bidRate: 33, bidAmount: 100_000, askRate: 36, askAmount: null },
+      { termId: 14, bidRate: 34, bidAmount: 100_000, askRate: 37, askAmount: 0 },
     ],
   };
 
@@ -162,9 +176,9 @@ test("en empate de tasa elige el plazo mas corto para conservar liquidez", () =>
       { termId: 3, days: 3, dueDate: "2026-12-15", min: 100_000, max: 5_000_000 },
     ],
     quotes: [
-      { termId: 1, bidRate: 20.1, bidAmount: 1_000_000, askRate: 20.5, askAmount: 1_000_000 },
-      { termId: 2, bidRate: 20.0, bidAmount: 1_000_000, askRate: 20.4, askAmount: 1_000_000 },
-      { termId: 3, bidRate: 20.1, bidAmount: 1_000_000, askRate: 20.5, askAmount: 1_000_000 },
+      { termId: 1, bidRate: 19.5, bidAmount: 1_000_000, askRate: 20.1, askAmount: 1_000_000 },
+      { termId: 2, bidRate: 19.4, bidAmount: 1_000_000, askRate: 20.0, askAmount: 1_000_000 },
+      { termId: 3, bidRate: 19.5, bidAmount: 1_000_000, askRate: 20.1, askAmount: 1_000_000 },
     ],
   };
 
@@ -173,8 +187,8 @@ test("en empate de tasa elige el plazo mas corto para conservar liquidez", () =>
   assert.equal(plan.chosen?.rate, 20.1);
 });
 
-test("permite seleccionar punta ask si se confirma esa convencion en la API", () => {
-  const plan = planLiquidity(mockSnapshot, baseConfig, { rateSide: "ask" });
+test("permite seleccionar punta bid si se requiereexplicitamente", () => {
+  const plan = planLiquidity(mockSnapshot, baseConfig, { rateSide: "bid" });
   assert.equal(plan.chosen?.termId, 14);
-  assert.equal(plan.chosen?.rate, 37);
+  assert.equal(plan.chosen?.rate, 34);
 });

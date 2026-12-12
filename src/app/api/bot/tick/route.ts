@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { LiquidityConfig } from "@/types";
 import { planLiquidity } from "@/lib/planLiquidity";
 import { mockSnapshot } from "@/lib/mock";
 import { getLiquiditySnapshot } from "@/lib/iol/liquidity";
@@ -13,8 +14,8 @@ export async function POST(request: NextRequest) {
       body = {};
     }
 
-    // Demo segura: el servidor fuerza DRY-RUN.
-    const config = {
+    // Seguridad obligatoria: nunca enviar órdenes reales desde la demo.
+    const config: LiquidityConfig = {
       reservePct: body.reservePct ?? 20,
       maxPerOrder: body.maxPerOrder ?? 300_000,
       dryRun: true,
