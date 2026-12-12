@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { IolApiError } from "@/lib/iol/client";
 import { getLiquiditySnapshot } from "@/lib/iol/liquidity";
 
-export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {

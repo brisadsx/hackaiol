@@ -12,10 +12,10 @@ export type QuoteSide = "bid" | "ask";
 export type PlanLiquidityOptions = {
   /**
    * Punta del libro que aplica al colocador (quien presta dinero).
-   * En convencion BYMA de cauciones:
-   * - "bid": punta tomadora (tasa que paga quien toma fondos -> ejecucion inmediata al colocar).
-   * - "ask": punta colocadora (si la API invierte la convesencion para el colocador).
-   * Default: "bid".
+   * Segun la OpenAPI de IOL (/broker/market-data/repos/quotes):
+   * - "ask": tasa solicitada por el tomador (contraparte para ejecucion inmediata al colocar).
+   * - "bid": tasa ofrecida por el colocador.
+   * Default: "ask".
    */
   rateSide?: QuoteSide;
 };
@@ -42,18 +42,20 @@ function pickQuoteSide(
   rateSide: QuoteSide,
 ): { rate: number | null; availableAmount: number | null } {
   if (!quote) return { rate: null, availableAmount: null };
-  if (rateSide === "ask") {
-    return { rate: quote.askRate, availableAmount: quote.askAmount };
+  if (rateSide === "bid") {
+    return { rate: quote.bidRate, availableAmount: quote.bidAmount };
   }
-  return { rate: quote.bidRate, availableAmount: quote.bidAmount };
+  return { rate: quote.askRate, availableAmount: quote.askAmount };
 }
+
+type TermReason = "invalid_term" | "no_book" | "insufficient_book" | "out_of_range" | null;
 
 function evaluateTerm(
   term: RepoTerm,
   quote: RepoQuote | undefined,
   lendable: number,
   rateSide: QuoteSide,
-): { option: RepoOption | null; reason: "invalid_term" | "no_book" | "out_of_range" | null } {
+): { option: RepoOption | null; reason: TermReason } {
   if (
     !Number.isFinite(term.days) ||
     term.days <= 0 ||
@@ -77,9 +79,13 @@ function evaluateTerm(
     return { option: null, reason: "no_book" };
   }
 
+  if (lendable < term.min) {
+    return { option: null, reason: "out_of_range" };
+  }
+
   const amount = floor2(Math.min(lendable, term.max, availableAmount));
   if (amount < term.min || amount <= 0) {
-    return { option: null, reason: "out_of_range" };
+    return { option: null, reason: "insufficient_book" };
   }
 
   return {
@@ -114,7 +120,7 @@ export function planLiquidity(
   config: LiquidityConfig,
   engineOptions: PlanLiquidityOptions = {},
 ): LiquidityPlan {
-  const rateSide = engineOptions.rateSide ?? "bid";
+  const rateSide = engineOptions.rateSide ?? "ask";
 
   // Freno obligatorio: usar siempre available.t0, nunca totals.t0.
   const idle = Math.max(0, round2(finiteOrZero(snapshot.balance?.available?.t0 ?? 0)));
@@ -172,6 +178,7 @@ export function planLiquidity(
 
   const options: RepoOption[] = [];
   let noBookCount = 0;
+  let insufficientBookCount = 0;
   let outOfRangeCount = 0;
   let minRequired = Infinity;
 
@@ -181,6 +188,11 @@ export function planLiquidity(
       options.push(option);
     } else if (reason === "no_book") {
       noBookCount++;
+    } else if (reason === "insufficient_book") {
+      insufficientBookCount++;
+      if (Number.isFinite(term.min) && term.min < minRequired) {
+        minRequired = term.min;
+      }
     } else if (reason === "out_of_range") {
       outOfRangeCount++;
       if (Number.isFinite(term.min) && term.min < minRequired) {
@@ -207,6 +219,10 @@ export function planLiquidity(
     blockedBy = Number.isFinite(minRequired)
       ? `Monto prestable fuera del rango del plazo (mínimo requerido: $${minRequired.toLocaleString("es-AR")})`
       : "Monto prestable fuera del rango permitido por los plazos";
+  } else if (insufficientBookCount > 0) {
+    blockedBy = Number.isFinite(minRequired)
+      ? `Sin liquidez suficiente en el libro para cubrir el mínimo del plazo ($${minRequired.toLocaleString("es-AR")})`
+      : "Sin liquidez suficiente en el libro para cubrir el mínimo del plazo";
   } else if (noBookCount > 0) {
     blockedBy = "Sin oferta de contraparte en el libro para los plazos disponibles";
   }

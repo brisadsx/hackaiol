@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { LiquidityConfig, TickResult } from "@/types";
-import { planLiquidity } from "@/lib/bot/plan";
+import { planLiquidity } from "@/lib/planLiquidity";
 import { IolApiError } from "@/lib/iol/client";
 import {
   createRepo,
@@ -8,7 +8,6 @@ import {
   getRepoOperationStatus,
 } from "@/lib/iol/liquidity";
 
-export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
@@ -20,7 +19,7 @@ export async function POST(request: NextRequest) {
     }
 
     const config: LiquidityConfig = {
-      reservePct: body.reservePct ?? 0.1,
+      reservePct: body.reservePct ?? 20,
       maxPerOrder: body.maxPerOrder ?? 1_000_000,
       dryRun: body.dryRun ?? true,
     };
@@ -47,11 +46,18 @@ export async function POST(request: NextRequest) {
         idempotencyKey,
       );
 
-      const statuses = await getRepoOperationStatus(created.orderId);
-      const status = statuses.find((item) => item.orderId === created.orderId);
-      result.sent = status
-        ? { orderId: created.orderId }
-        : { orderId: created.orderId, error: "Order status could not be confirmed" };
+      try {
+        const statuses = await getRepoOperationStatus(created.orderId);
+        const status = statuses.find((item) => item.orderId === created.orderId);
+        result.sent = status
+          ? { orderId: created.orderId }
+          : { orderId: created.orderId, error: "Orden enviada; estado aún pendiente de confirmación" };
+      } catch {
+        result.sent = {
+          orderId: created.orderId,
+          error: "Orden enviada; no se pudo consultar el estado inmediatamente",
+        };
+      }
     }
 
     return NextResponse.json(result);
